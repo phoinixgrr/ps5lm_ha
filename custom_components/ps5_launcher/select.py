@@ -10,13 +10,40 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import _LOGGER, PS5ConfigEntry, PS5Coordinator
+from .const import PS5SD_TITLE_ID
 from .entity import PS5Entity
 from .ps5client import ARGS_DIR, ARGS_NAME, PS5Error
+from .ps5sd import PS5SDLibrary
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: PS5ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = entry.runtime_data.coordinator
-    async_add_entities([PS5ModelSelect(coordinator)])
+    async_add_entities([PS5AppSelect(coordinator), PS5ModelSelect(coordinator)])
+
+
+class PS5AppSelect(PS5Entity, SelectEntity):
+    """Launch a supported AI title and show which one is running."""
+
+    _attr_icon = "mdi:application"
+    _attr_options = ["PS5LM", "PS5SD"]
+
+    def __init__(self, coordinator: PS5Coordinator) -> None:
+        super().__init__(coordinator, "app_select", "App")
+
+    @property
+    def current_option(self) -> str | None:
+        data = self.coordinator.data or {}
+        if data.get("ps5sd") is not None:
+            return "PS5SD"
+        return "PS5LM" if self.coordinator.app_is_on() else None
+
+    async def async_select_option(self, option: str) -> None:
+        if option == "PS5LM":
+            await self.coordinator.async_app_on()
+        elif option == "PS5SD":
+            await self.coordinator.async_app_on(PS5SD_TITLE_ID, self.coordinator.ps5sd.ready_url)
+        else:
+            raise HomeAssistantError(f"Unknown PS5 app: {option}")
 
 
 class PS5ModelSelect(PS5Entity, SelectEntity):
@@ -40,7 +67,7 @@ class PS5ModelSelect(PS5Entity, SelectEntity):
     def _maybe_load_models(self) -> None:
         """Re-read the model folder on every coordinator update while the console is on, so an upload shows up within
         one scan interval. The listing is one small request to websrv, run in the executor."""
-        if self._loading or not self.coordinator.console_is_on():
+        if self._loading or self._image_library is not None or not self.coordinator.console_is_on():
             return
         self._loading = True
         self.hass.async_create_task(self._async_load_models())
@@ -59,26 +86,48 @@ class PS5ModelSelect(PS5Entity, SelectEntity):
             self.async_write_ha_state()
 
     @property
+    def _image_library(self) -> PS5SDLibrary | None:
+        return (self.coordinator.data or {}).get("ps5sd")
+
+    @property
     def options(self) -> list[str]:
+        image = self._image_library
+        models = list(image.models) if image is not None else self._model_list
         current = self.current_option
-        if current and current not in self._model_list:  # a model that is loaded but no longer in the folder
-            return sorted([current, *self._model_list], key=str.lower)
-        return self._model_list
+        if current and current not in models:  # a model that is loaded but no longer in the library
+            return sorted([current, *models], key=str.lower)
+        return models
 
     @property
     def current_option(self) -> str | None:
-        """The model the server reports as loaded."""
+        """The model the active app reports as loaded."""
+        if (image := self._image_library) is not None:
+            return image.loaded_label
         return ((self.coordinator.data or {}).get("metrics") or {}).get("model")
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return extra attributes for the entity."""
         attrs = {"status": self.coordinator.status}
-        if self._model_list:
-            attrs["available_models"] = self._model_list
+        if self.options:
+            attrs["available_models"] = self.options
         return attrs
 
     async def async_select_option(self, option: str) -> None:
+        """Switch a model through the API of the active app."""
+        if (image := self._image_library) is None:
+            await self._async_select_llm(option)
+            return
+        if image.switching:
+            raise HomeAssistantError("PS5SD is already loading a model")
+        if option not in image.models:
+            raise HomeAssistantError(f"{option} is not a loadable PS5SD model")
+        await self.coordinator._operation(
+            "model switch", f"Switching PS5SD to {option}",
+            lambda: self.hass.async_add_executor_job(self.coordinator.ps5sd.switch_model, image.models[option]),
+        )
+
+    async def _async_select_llm(self, option: str) -> None:
         """Switch PS5LM to `option` (a model name without .gguf).
 
         app-args.txt is the command line PS5LM reads when it starts, so the switch writes it and restarts the app:

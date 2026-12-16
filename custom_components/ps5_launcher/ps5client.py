@@ -35,6 +35,7 @@ try:  # newer cryptography moved the legacy CFB mode here
 except ImportError:  # pragma: no cover
     from cryptography.hazmat.primitives.ciphers.modes import CFB
 
+from .const import PS5SD_TITLE_ID
 from .metrics import first, parse_prometheus
 from .ps5_keys import KEYS_A, KEYS_B
 
@@ -585,7 +586,7 @@ class PS5Client:
 
         A fleet worker has no model API: it is ready when its RPC endpoint accepts a connection. `cancel` ends the wait
         at once, so a stop request does not have to sit out the timeout."""
-        if (fleet := self.fleet_worker(fresh=True)) is not None:
+        if title != PS5SD_TITLE_ID and (fleet := self.fleet_worker(fresh=True)) is not None:
             endpoint = parse_fleet_endpoint(fleet)
             if endpoint is None:
                 raise PS5Error(f"{FLEET_WORKER_FILE} has no valid ip:port on its first line, so the worker cannot start (delete it for a normal model server)")
@@ -680,7 +681,8 @@ class PS5Client:
 
         if ready:
             # Counted from the moment the app really runs; a large model cold-started from rest mode needs a few minutes.
-            say("waiting for the fleet worker" if self.fleet_worker(fresh=True) is not None else "waiting for the ready URL")
+            fleet = title != PS5SD_TITLE_ID and self.fleet_worker(fresh=True) is not None
+            say("waiting for the fleet worker" if fleet else "waiting for the ready URL")
             self._wait_until_ready(ready, title, cancel)
             timings["ready"] = time.monotonic() - t_start
         timings["total"] = time.monotonic() - t_start

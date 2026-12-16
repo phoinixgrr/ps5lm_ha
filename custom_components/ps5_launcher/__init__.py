@@ -27,6 +27,7 @@ from .const import (
     CONF_EXPORTER_PORT,
     CONF_LLM_METRICS,
     CONF_MORNING,
+    CONF_PS5SD_API_KEY,
     CONF_READY_URL,
     CONF_REGIST_KEY,
     CONF_SCAN_INTERVAL,
@@ -42,6 +43,7 @@ from .const import (
     DEFAULT_WEB_PORT,
     DOMAIN,
     MIN_SCAN_INTERVAL,
+    PS5SD_TITLE_ID,
     SERVICE_STANDBY,
     SERVICE_START_APP,
     SERVICE_STOP_APP,
@@ -49,6 +51,7 @@ from .const import (
 )
 from .metrics import model_metrics_to_show
 from .ps5client import PS5Client, PS5Error, PS5Interrupted, should_scrape_console
+from .ps5sd import PS5SDClient
 
 CONSOLE_KEYS = ("cpu_temp", "soc_temp_max", "fan_pct", "uptime_s", "app_memory", "internal_free", "usb_free")
 
@@ -89,10 +92,12 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
     config_entry: ConfigEntry
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, client: PS5Client, scan_interval: int = DEFAULT_SCAN_INTERVAL,
-                 console_interval: int = DEFAULT_CONSOLE_INTERVAL) -> None:
+                 console_interval: int = DEFAULT_CONSOLE_INTERVAL, ps5sd_key: str = "") -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name=f"PS5 {entry.data[CONF_HOST]}",
                          update_interval=timedelta(seconds=max(MIN_SCAN_INTERVAL, scan_interval)))
         self.client = client
+        self.ps5sd = PS5SDClient(client.host, ps5sd_key)
+        self.launching_ps5sd = False
         self.console_interval = console_interval
         self._console_at: float | None = None
         self._console_last: dict[str, float] = {}
@@ -122,9 +127,14 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         state = await self.hass.async_add_executor_job(self.client.state)
         running = ready = None
         worker = False
+        ps5sd = None
         if state == "ready":
             running, ready = await self._app_state()
-            if running:
+            if not ready:
+                ps5sd = await self.hass.async_add_executor_job(self.ps5sd.library)
+            if ps5sd is not None:
+                running, ready = False, None
+            elif running:
                 worker = await self.hass.async_add_executor_job(self.client.fleet_worker) is not None
         # The console exporter is read rarely and not while the model is answering: each read stalls the model for seconds.
         busy = bool(((self.data or {}).get("metrics") or {}).get("requests_active"))
@@ -142,7 +152,8 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         fresh = {k: v for k, v in metrics.items() if k not in CONSOLE_KEYS}
         shown, self._model_last = model_metrics_to_show(fresh, self._model_last, bool(self.pending), self.switching_to)
         metrics = {**metrics, **shown}
-        return {"console": state or "off", "app_running": running, "app_ready": ready, "worker": worker, "metrics": metrics}
+        return {"console": state or "off", "app_running": running, "app_ready": ready, "worker": worker,
+                "metrics": metrics, "ps5sd": ps5sd}
 
     # -- what the entities show -------------------------------------------------------------------------------------
     @property
@@ -151,13 +162,21 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
             return self.step or "Working"
         data = self.data or {}
         # A model that became ready after its start timed out is not a failure any more.
-        if self.failure and not data.get("app_ready") and time.monotonic() - self.failure[1] < FAILURE_SHOWN_FOR:
+        image = data.get("ps5sd")
+        model_ready = data.get("app_ready") or bool(image and image.loaded and not image.switching and not image.error)
+        if self.failure and not model_ready and time.monotonic() - self.failure[1] < FAILURE_SHOWN_FOR:
             return f"Failed: {self.failure[0]}"[:255]
         console = data.get("console")
         if console == "standby":
             return "Rest mode"
         if console != "ready":
             return "Off or unreachable"
+        if image is not None:
+            if image.error:
+                return f"PS5SD: {image.error}"[:255]
+            if image.switching:
+                return "PS5SD loading the model"
+            return "PS5SD model ready" if image.loaded else "PS5SD running"
         if data.get("app_running"):
             if data.get("worker"):
                 return "Fleet worker ready" if data.get("app_ready") else "Starting the fleet worker"
@@ -175,11 +194,16 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
 
     def _set_step(self, message: str) -> None:
         # the sign-in runs next to the launch; once the app is up, its late messages would step the status backwards
-        if self.step in ("PS5LM started", "Loading the model") and (
+        if self.step in ("PS5LM started", "PS5SD started", "Loading the model", "Waiting for PS5SD") and (
             message.startswith(("signed in", "signing in", "Remote Play sign-in", "sign-in"))
         ):
             return
-        self.step = STEP_LABELS.get(message) or (
+        label = STEP_LABELS.get(message)
+        if label and self.launching_ps5sd:
+            label = label.replace("PS5LM", "PS5SD")
+            if message == "waiting for the ready URL":
+                label = "Waiting for PS5SD"
+        self.step = label or (
             "Signing in" if message.startswith("signing in via") else
             "Signing in (retrying)" if message.startswith("Remote Play sign-in failed") else
             "Signed in" if message.startswith("signed in") else
@@ -246,10 +270,16 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         """Wake the console if needed, sign in, start PS5LM and wait for the model if a health URL is set."""
         if not self.op_lock.locked():
             self.cancel_start.clear()
-        await self._operation(
-            "app_on", "Starting",
-            lambda: self.hass.async_add_executor_job(self.client.start, title_id, ready_url, self._progress, self.cancel_start),
-        )
+        async def launch() -> None:
+            self.launching_ps5sd = title_id == PS5SD_TITLE_ID
+            try:
+                await self.hass.async_add_executor_job(
+                    self.client.start, title_id, ready_url, self._progress, self.cancel_start
+                )
+            finally:
+                self.launching_ps5sd = False
+
+        await self._operation("app_on", "Starting", launch)
 
     async def async_app_off(self) -> None:
         """Close the running app. The console stays on."""
@@ -395,7 +425,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: PS5ConfigEntry) -> bool:
         console_metrics=bool(options.get(CONF_CONSOLE_METRICS, DEFAULT_CONSOLE_METRICS)),
     )
     coordinator = PS5Coordinator(hass, entry, client, int(options.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL)),
-                                 int(options.get(CONF_CONSOLE_INTERVAL, DEFAULT_CONSOLE_INTERVAL)))
+                                 int(options.get(CONF_CONSOLE_INTERVAL, DEFAULT_CONSOLE_INTERVAL)),
+                                 options.get(CONF_PS5SD_API_KEY, ""))
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = PS5Data(coordinator)
     entry.async_on_unload(entry.add_update_listener(_options_updated))

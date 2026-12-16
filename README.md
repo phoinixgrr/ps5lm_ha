@@ -70,6 +70,17 @@ Everything except the host can be changed later under **Configure**.
 
 <img src="https://raw.githubusercontent.com/phoinixgrr/ps5lm_ha/main/images/settings.png" alt="Settings" width="440">
 
+## PS5SD
+
+Install [PS5SD](https://github.com/Darkatek7/PS5SD) as title PPSA99576 on the same console. The **App**
+dropdown uses the existing wake, sign-in and launch flow for either title. Launching another title can end
+the current inference session. If the console switches apps from the controller, the dropdown updates on the
+next scan. The existing **Server** switch and its automations still target PS5LM.
+
+When PS5SD is running, the **Model** dropdown shows its installed checkpoints and complete presets.
+A model switch is confirmed when PS5SD reports the requested model as loaded. If PS5SD requires an API key,
+enter it in the integration options. PS5SD's web UI and API use port 7860.
+
 ## Entities
 
 | Entity | |

@@ -16,6 +16,7 @@
         "data": {
           "title_id": "PS5LM title ID (PPSA99575 official, PPSA99581 Plus)",
           "api_url": "PS5LM API URL (health, metrics and model info are read from here)",
+          "ps5sd_api_key": "PS5SD API key (optional)",
           "web_port": "websrv port (launching PS5LM)",
           "exporter_port": "ps5-exporter port (console metrics)",
           "scan_interval": "Update interval",
@@ -41,6 +42,7 @@
         "data": {
           "title_id": "PS5LM title ID (PPSA99575 official, PPSA99581 Plus)",
           "api_url": "PS5LM API URL (health, metrics and model info are read from here)",
+          "ps5sd_api_key": "PS5SD API key (optional)",
           "web_port": "websrv port (launching PS5LM)",
           "exporter_port": "ps5-exporter port (console metrics)",
           "scan_interval": "Update interval",

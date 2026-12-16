@@ -24,6 +24,7 @@ from .const import (
     CONF_EXPORTER_PORT,
     CONF_LLM_METRICS,
     CONF_MORNING,
+    CONF_PS5SD_API_KEY,
     CONF_READY_URL,
     CONF_REGIST_KEY,
     CONF_SCAN_INTERVAL,
@@ -52,6 +53,7 @@ def _settings_schema(d: dict[str, Any]) -> dict:
     return {
         vol.Required(CONF_TITLE_ID, default=d.get(CONF_TITLE_ID, DEFAULT_TITLE_ID)): str,
         vol.Required(CONF_API_URL, default=d[CONF_API_URL]): _URL,
+        vol.Optional(CONF_PS5SD_API_KEY, default=d.get(CONF_PS5SD_API_KEY, "")): _SECRET,
         vol.Required(CONF_WEB_PORT, default=int(d.get(CONF_WEB_PORT, DEFAULT_WEB_PORT))): _PORT,
         vol.Required(CONF_EXPORTER_PORT, default=int(d.get(CONF_EXPORTER_PORT, DEFAULT_EXPORTER_PORT))): _PORT,
         vol.Required(CONF_SCAN_INTERVAL, default=int(d.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))): NumberSelector(
@@ -72,6 +74,8 @@ def _clean(user_input: dict[str, Any]) -> dict[str, Any]:
         if key in out:
             out[key] = int(out[key])
     out[CONF_API_URL] = out[CONF_API_URL].strip().rstrip("/")
+    if CONF_PS5SD_API_KEY in out:
+        out[CONF_PS5SD_API_KEY] = out[CONF_PS5SD_API_KEY].strip()
     out.pop(CONF_READY_URL, None)
     return out
 
