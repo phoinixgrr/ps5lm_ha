@@ -495,7 +495,7 @@ class PS5Client:
         except (OSError, ValueError):
             return None
 
-    def app_process_alive(self, title_id: str | None = None) -> bool | None:
+    def app_process_alive(self, title_id: str | None = None, *, title_only: bool = False) -> bool | None:
         """Whether the app itself runs, from the console exporter; None when that cannot be told.
 
         The sandbox alone is not proof: it outlives the app (after rest mode, or when another app was started from the
@@ -514,7 +514,7 @@ class PS5Client:
         if first(m, "ps5_exporter_collector_success", collector="filesystems") == 1 and "ps5_filesystem_avail_bytes" in m:
             mount = f"/mnt/sandbox/download/{title_id or self.title_id}"
             return any(labels.get("mountpoint") == mount for labels, _ in m["ps5_filesystem_avail_bytes"])
-        if "ps5_process_instances" not in m:  # an exporter without process metrics
+        if title_only or "ps5_process_instances" not in m:
             return None
         return bool(first(m, "ps5_process_instances", name="eboot.bin"))
 
@@ -560,9 +560,34 @@ class PS5Client:
             raise PS5Error("websrv is not answering")
         if not self.app_started():
             return  # PS5LM is not running; what runs (a game) is not ours to close
+        self._close_title("PS5LM", self.app_started)
+
+    def stop_active_app(self, ps5sd_ready_url: str) -> None:
+        """Close a confirmed PS5LM or PS5SD title. An unrelated game must be left alone."""
+        if self.state() != "ready":
+            return
+
+        def ps5sd_ready() -> bool:
+            return self._http(ps5sd_ready_url) == 200
+
+        for title, name, ready in (
+            (PS5SD_TITLE_ID, "PS5SD", ps5sd_ready),
+            (self.title_id, "PS5LM", self.is_ready),
+        ):
+            def running(title: str = title, ready: Callable[[], bool] = ready) -> bool:
+                # A stale sandbox or the generic eboot.bin process isn't enough to close a foreground title.
+                return ready() or self.app_process_alive(title, title_only=True) is True
+
+            if running():
+                if not self.websrv_up():
+                    raise PS5Error("websrv is not answering")
+                self._close_title(name, running)
+                return
+
+    def _close_title(self, name: str, running: Callable[[], bool]) -> None:
         self._http(f"http://{self.host}:{self.web_port}/launch?titleId=", timeout=20)
-        if not self._wait(lambda: not self.app_started(), 30, step=1.0):
-            raise PS5Error("PS5LM did not stop")
+        if not self._wait(lambda: not running(), 30, step=1.0):
+            raise PS5Error(f"{name} did not stop")
 
     def launch_once(self, title_id: str | None = None) -> None:
         """Ask websrv to launch the title. Its HTTP status is meaningless (503 even on success)."""

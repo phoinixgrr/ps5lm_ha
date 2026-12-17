@@ -153,3 +153,46 @@ def test_ps5sd_launch_does_not_wait_for_a_configured_ps5lm_fleet_worker(monkeypa
     client.start(PS5SD_TITLE_ID, ready)
     client.app_started.assert_called_once_with(PS5SD_TITLE_ID)
     client._http.assert_called_once_with(ready)
+
+
+async def test_off_option_is_selected_when_no_ai_title_runs():
+    coordinator = make_select([]).coordinator
+    coordinator.app_is_on.return_value = False
+    coordinator.async_stop_active_app = AsyncMock()
+    app = PS5AppSelect(coordinator)
+    assert app.options == ["Off", "PS5LM", "PS5SD"]
+    assert app.current_option == "Off"
+    await app.async_select_option("Off")
+    coordinator.async_stop_active_app.assert_awaited_once_with()
+
+
+@pytest.mark.parametrize("title", ["PS5LM", "PS5SD", "game", "standby"])
+def test_stop_active_app_closes_only_a_running_ai_title(client, monkeypatch, title):
+    ps5sd_url = PS5SDClient(client.host).ready_url
+    monkeypatch.setattr(client, "state", lambda: "standby" if title == "standby" else "ready")
+    monkeypatch.setattr(client, "is_ready", lambda: title == "PS5LM")
+    monkeypatch.setattr(client, "app_process_alive", MagicMock(return_value=None))
+    monkeypatch.setattr(client, "websrv_up", lambda: True)
+    request = MagicMock(return_value=200 if title == "PS5SD" else None)
+    close = MagicMock()
+    monkeypatch.setattr(client, "_http", request)
+    monkeypatch.setattr(client, "_close_title", close)
+    client.stop_active_app(ps5sd_url)
+    if title in ("PS5LM", "PS5SD"):
+        assert close.call_args.args[0] == title
+    else:
+        close.assert_not_called()
+
+
+def test_stop_active_app_can_close_ps5sd_while_its_api_is_loading(client, monkeypatch):
+    ps5sd_url = PS5SDClient(client.host).ready_url
+    monkeypatch.setattr(client, "state", lambda: "ready")
+    monkeypatch.setattr(client, "_http", lambda url: None)
+    monkeypatch.setattr(client, "websrv_up", lambda: True)
+    mounted = MagicMock(return_value=True)
+    close = MagicMock()
+    monkeypatch.setattr(client, "app_process_alive", mounted)
+    monkeypatch.setattr(client, "_close_title", close)
+    client.stop_active_app(ps5sd_url)
+    mounted.assert_called_once_with(PS5SD_TITLE_ID, title_only=True)
+    assert close.call_args.args[0] == "PS5SD"

@@ -25,7 +25,7 @@ class PS5AppSelect(PS5Entity, SelectEntity):
     """Launch a supported AI title and show which one is running."""
 
     _attr_icon = "mdi:application"
-    _attr_options = ["PS5LM", "PS5SD"]
+    _attr_options = ["Off", "PS5LM", "PS5SD"]
 
     def __init__(self, coordinator: PS5Coordinator) -> None:
         super().__init__(coordinator, "app_select", "App")
@@ -35,10 +35,12 @@ class PS5AppSelect(PS5Entity, SelectEntity):
         data = self.coordinator.data or {}
         if data.get("ps5sd") is not None:
             return "PS5SD"
-        return "PS5LM" if self.coordinator.app_is_on() else None
+        return "PS5LM" if self.coordinator.app_is_on() else "Off"
 
     async def async_select_option(self, option: str) -> None:
-        if option == "PS5LM":
+        if option == "Off":
+            await self.coordinator.async_stop_active_app()
+        elif option == "PS5LM":
             await self.coordinator.async_app_on()
         elif option == "PS5SD":
             await self.coordinator.async_app_on(PS5SD_TITLE_ID, self.coordinator.ps5sd.ready_url)

@@ -73,9 +73,14 @@ Everything except the host can be changed later under **Configure**.
 ## PS5SD
 
 Install [PS5SD](https://github.com/Darkatek7/PS5SD) as title PPSA99576 on the same console. The **App**
-dropdown uses the existing wake, sign-in and launch flow for either title. Launching another title can end
-the current inference session. If the console switches apps from the controller, the dropdown updates on the
-next scan. The existing **Server** switch and its automations still target PS5LM.
+dropdown uses the existing wake, sign-in and launch flow for either title. Choose **Off** to close the
+running AI title while leaving the console awake. The **Console** switch controls rest mode.
+Launching another title can end the current inference session. If the console switches apps from the
+controller, the dropdown updates on the next scan.
+
+The legacy **Server** switch is hidden by default for new installs. It remains available for existing
+PS5LM automations. On an existing installation, hide it in the entity's settings to use only the App
+dropdown on the device page.
 
 When PS5SD is running, the **Model** dropdown shows its installed checkpoints and complete presets.
 A model switch is confirmed when PS5SD reports the requested model as loaded. If PS5SD requires an API key,

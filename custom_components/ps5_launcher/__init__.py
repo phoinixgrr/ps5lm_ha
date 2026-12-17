@@ -281,6 +281,14 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
 
         await self._operation("app_on", "Starting", launch)
 
+    async def async_stop_active_app(self) -> None:
+        """Close the active AI title, preserving the console's power state."""
+        await self._cancel_pending_start()
+        await self._operation(
+            "app_off", "Stopping the AI app",
+            lambda: self.hass.async_add_executor_job(self.client.stop_active_app, self.ps5sd.ready_url),
+        )
+
     async def async_app_off(self) -> None:
         """Close the running app. The console stays on."""
         await self._cancel_pending_start()
