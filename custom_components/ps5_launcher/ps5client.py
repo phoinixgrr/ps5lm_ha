@@ -46,6 +46,8 @@ PROTO = "00030010"
 READY_TIMEOUT = 420  # seconds from the app's start until the ready URL must answer
 READY_CHECK_EVERY = 15  # seconds between checks that the console and PS5LM are still there while the model loads
 LAUNCH_SETTLE = 25  # seconds to wait for a launch to show before launching again (each launch closes the running app)
+RESUME_SIGN_IN = 90  # seconds to wait for the sign-in that resumes a PS5LM suspended by rest mode
+RESUME_SETTLE = 40  # seconds a resumed PS5LM gets to answer its ready URL before it is launched again
 HMAC_KEY_PS5 = bytes([0x46, 0x46, 0x87, 0xB3, 0x49, 0xCA, 0x8C, 0xE8, 0x59, 0xC5, 0x27, 0x0F, 0x5D, 0x7A, 0x69, 0xD6])
 OSTYPE = b"Win10.0.0\0"
 DID_PREFIX = bytes([0x00, 0x18, 0x00, 0x00, 0x00, 0x07, 0x00, 0x40, 0x00, 0x80])
@@ -273,10 +275,12 @@ def _control_connect(host: str, nonce: bytes, regist_key: bytes, morning: bytes)
     raise last_error or OSError("control connection refused")
 
 
-def remote_play_login(host: str, regist_key: bytes, morning: bytes, hold: float, stop: threading.Event) -> str:
+def remote_play_login(host: str, regist_key: bytes, morning: bytes, hold: float, stop: threading.Event,
+                      signed_in: threading.Event | None = None) -> str:
     """Open a Remote Play control connection (this signs the registered user in) and hold it until `stop` or `hold` s.
 
-    Returns the control response status line, or a short error text."""
+    `signed_in` is set as soon as the console accepts the connection, since the function itself returns only when the
+    hold ends. Returns the control response status line, or a short error text."""
     try:
         nonce = _session_request(host, regist_key)
     except SessionRefused as err:
@@ -287,6 +291,8 @@ def remote_play_login(host: str, regist_key: bytes, morning: bytes, hold: float,
         sock, status = _control_connect(host, nonce, regist_key, morning)
     except OSError as err:
         return f"control connection failed: {err}"
+    if signed_in is not None and " 200" in status:
+        signed_in.set()
     end = time.monotonic() + hold
     sock.settimeout(1.0)
     try:
@@ -620,6 +626,33 @@ class PS5Client:
             else:
                 time.sleep(3)
 
+    def _resume(self, title: str, ready: str, signed_in: threading.Event, cancel: threading.Event | None,
+                say: Callable[[str], None]) -> None:
+        """Bring back a PS5LM that rest mode suspended, or launch it once if its sandbox was only left behind.
+
+        With PS5LM on the console's internal storage, rest mode suspends the app instead of closing it: the process,
+        the loaded model and the sandbox stay, and the app runs again once a user is signed in. A launch would close it
+        and load the model again, so the sign-in comes first, then the app gets RESUME_SETTLE seconds to answer its
+        ready URL. Without a sign-in nothing is launched: the launch could not work, and it would close an app that the
+        next start can still resume."""
+        say("resuming the app")
+        end = time.monotonic() + RESUME_SIGN_IN
+        while not signed_in.is_set():
+            if cancel is not None and cancel.is_set():
+                raise PS5Interrupted("the start was cancelled while resuming PS5LM")
+            if time.monotonic() >= end:
+                raise PS5Error(f"the Remote Play sign-in did not succeed within {RESUME_SIGN_IN} s, so PS5LM was not resumed")
+            signed_in.wait(1.0)
+        if not ready or self.fleet_worker(fresh=True) is not None:
+            return  # nothing to probe: the wait for the model or the worker decides
+        if self._wait(lambda: self._http(ready) == 200, RESUME_SETTLE, step=2.0, stop=cancel):
+            return
+        if cancel is not None and cancel.is_set():
+            raise PS5Interrupted("the start was cancelled while resuming PS5LM")
+        say("launching the app")  # no answer: the sandbox outlived an app that has since closed
+        self.launch_once(title)
+        self._wait(lambda: self.app_started(title), LAUNCH_SETTLE, step=2.0)
+
     def start(self, title_id: str | None = None, ready_url: str | None = None, progress: Callable[[str], None] | None = None,
               cancel: threading.Event | None = None) -> dict[str, float]:
         """Wake the console if needed, sign the user in, launch the title, optionally wait for a URL. Returns step timings.
@@ -646,6 +679,7 @@ class PS5Client:
             timings["websrv"] = time.monotonic() - t_start
 
             stop = threading.Event()
+            signed_in = threading.Event()
 
             def login_worker() -> None:
                 # Right after a wake the Remote Play control port is not listening yet, and the console refuses
@@ -654,7 +688,7 @@ class PS5Client:
                     if stop.is_set():
                         return
                     say(f"signing in via Remote Play (attempt {attempt})")
-                    result = remote_play_login(self.host, self.regist_key, self.morning, 120, stop)
+                    result = remote_play_login(self.host, self.regist_key, self.morning, 120, stop, signed_in)
                     if stop.is_set() or " 200" in result:
                         say("signed in via Remote Play" if " 200" in result else "sign-in no longer needed")
                         return
@@ -663,9 +697,13 @@ class PS5Client:
 
             worker = threading.Thread(target=login_worker, name="ps5-login", daemon=True)
             worker.start()
-            t_launch = time.monotonic()
-            say("launching the app")
             try:
+                if self.app_started(title):
+                    # Seen only now that the console is awake: rest mode suspended the app instead of closing it.
+                    self._resume(title, ready, signed_in, cancel, say)
+                else:
+                    say("launching the app")
+                t_launch = time.monotonic()
                 while not self.app_started(title):
                     if cancel is not None and cancel.is_set():
                         raise PS5Interrupted("the start was cancelled while launching PS5LM")

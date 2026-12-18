@@ -648,3 +648,98 @@ def test_model_that_never_answers_still_times_out(client, monkeypatch):
     _loading(client, monkeypatch, ["ready"], [True])
     with pytest.raises(ps5client.PS5Error, match="did not answer"):
         client._wait_until_ready("http://ps5/health", "PPSA99575")
+
+
+# -- after rest mode: a suspended PS5LM is resumed by the sign-in, not launched again -----------------------------------
+class _Resting:
+    """A console in rest mode with PS5LM's sandbox, which shows only once it is awake. `resumes`: the sign-in brings
+    the suspended app back; otherwise the app died and only a launch helps. `sign_in_after`: seconds until the console
+    accepts the Remote Play connection."""
+
+    def __init__(self, client, monkeypatch, resumes: bool, sign_in_after: float = 0.05):
+        self.resumes, self.sign_in_after = resumes, sign_in_after
+        self.awake = self.signed_in = self.healthy = False
+        self.launches: list[str | None] = []
+        self.steps: list[str] = []
+        monkeypatch.setattr(client, "state", lambda: "ready" if self.awake else "standby")
+        monkeypatch.setattr(client, "wake", lambda: setattr(self, "awake", True))
+        monkeypatch.setattr(client, "websrv_up", lambda: self.awake)
+        monkeypatch.setattr(client, "app_running", lambda title_id=None: True if self.awake else None)
+        monkeypatch.setattr(client, "app_process_alive", lambda title_id=None: None)  # metrics off: the sandbox decides
+        monkeypatch.setattr(client, "fleet_worker", lambda fresh=False: None)
+        monkeypatch.setattr(client, "_http", lambda url, timeout=4.0: 200 if self.healthy else None)
+        monkeypatch.setattr(client, "launch_once", self.launch)
+        monkeypatch.setattr(ps5client, "remote_play_login", self.login)
+        monkeypatch.setattr(ps5client, "RESUME_SETTLE", 0.3)
+        monkeypatch.setattr(ps5client, "LAUNCH_SETTLE", 0.3)
+        monkeypatch.setattr(ps5client, "READY_TIMEOUT", 1.5)  # a frozen app fails the test instead of hanging it
+        real_sleep = ps5client.time.sleep
+        monkeypatch.setattr(ps5client.time, "sleep", lambda s: real_sleep(min(s, 0.01)))
+
+    def launch(self, title_id=None):
+        self.launches.append(title_id)
+        if self.signed_in:  # websrv's /launch needs a signed-in user
+            self.healthy = True
+
+    def login(self, host, regist_key, morning, hold, stop, signed_in=None):
+        if stop.wait(self.sign_in_after):
+            return "control connection failed: cancelled"
+        self.signed_in = True
+        self.healthy = self.healthy or self.resumes
+        if signed_in is not None:
+            signed_in.set()
+        stop.wait(hold)  # like the real one: it returns only when the hold ends
+        return "HTTP/1.1 200 OK"
+
+
+def test_start_resumes_a_suspended_app_instead_of_launching_it(client, monkeypatch):
+    console = _Resting(client, monkeypatch, resumes=True)
+    client.start(progress=console.steps.append)
+    assert console.signed_in, "the sign-in is what resumes the app, so it must not be cancelled"
+    assert console.launches == [], "a launch would close the app and load the model again"
+    assert "resuming the app" in console.steps and console.steps[-1] == "done"
+
+
+def test_start_launches_once_when_the_sandbox_was_left_behind(client, monkeypatch):
+    console = _Resting(client, monkeypatch, resumes=False)
+    client.start(progress=console.steps.append)
+    assert console.signed_in and console.launches == ["PPSA99575"]
+    assert console.steps[-1] == "done"
+
+
+def test_start_does_not_launch_without_a_sign_in(client, monkeypatch):
+    """The launch could not work, and it would close the app that the next start can still resume."""
+    console = _Resting(client, monkeypatch, resumes=True, sign_in_after=30)
+    monkeypatch.setattr(ps5client, "RESUME_SIGN_IN", 0.3)
+    with pytest.raises(PS5Error, match="sign-in"):
+        client.start(progress=console.steps.append)
+    assert console.launches == []
+
+
+def test_a_stop_while_resuming_launches_nothing(client, monkeypatch):
+    console = _Resting(client, monkeypatch, resumes=False)
+    monkeypatch.setattr(ps5client, "RESUME_SETTLE", 30)
+    cancel = threading.Event()
+    timer = threading.Timer(0.3, cancel.set)
+    timer.start()
+    with pytest.raises(ps5client.PS5Interrupted, match="resuming"):
+        client.start(progress=console.steps.append, cancel=cancel)
+    timer.cancel()
+    assert console.launches == []
+
+
+def test_remote_play_login_reports_the_sign_in_before_the_hold_ends(monkeypatch):
+    sock, signed_in, seen = _FakeSocket(), threading.Event(), []
+    sock.recv = lambda _: seen.append(signed_in.is_set()) or b""  # the hold reads once, then the console hangs up
+    monkeypatch.setattr(ps5client, "_session_request", lambda host, key: bytes(16))
+    monkeypatch.setattr(ps5client, "_control_connect", lambda *a: (sock, "HTTP/1.1 200 OK"))
+    result = ps5client.remote_play_login("192.0.2.10", REGIST_KEY.encode(), bytes(16), 5, threading.Event(), signed_in)
+    assert result == "HTTP/1.1 200 OK" and seen == [True]
+
+
+def test_remote_play_login_does_not_report_a_refused_connection(monkeypatch):
+    signed_in = threading.Event()
+    monkeypatch.setattr(ps5client, "_session_request", lambda host, key: bytes(16))
+    monkeypatch.setattr(ps5client, "_control_connect", lambda *a: (_FakeSocket(), "HTTP/1.1 403 Forbidden"))
+    ps5client.remote_play_login("192.0.2.10", REGIST_KEY.encode(), bytes(16), 5, threading.Event(), signed_in)
+    assert not signed_in.is_set()
