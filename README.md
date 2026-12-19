@@ -252,6 +252,7 @@ An unauthenticated RPC port is probed (a plain TCP connect, no data) while a wor
 - Tested with PS5LM v0.9.1, websrv v0.34, filemanager v1.12 and ps5-exporter v0.2.0 on a CFI-1216A, Home Assistant 2026.10
 - The console handles one Remote Play session at a time. While chiaki-ng, the PS Remote Play app or a previous session is connected, rest mode (and the sign-in after a wake) is refused; the integration retries for up to 90 s and then shows "Failed: Remote Play is in use" in the Status sensor for 5 minutes. Close the other app and try again.
 - Reading the console metrics makes the console stall the model for a few seconds (the exporter walks the whole process table), so they are read only every 2 minutes and never while a request is running. Lowering the interval makes answers stutter.
+- With PS5LM on the console's internal storage (`/data`), rest mode suspends the app instead of closing it: the process and the loaded model stay, frozen until a user signs in. A start after such a wake shows Resuming PS5LM, signs in and lets the app continue, so the model does not load again. If the app does not answer within 40 s after the sign-in, it is launched once as usual.
 - A full power-off ends the jailbreak; etaHEN and websrv then have to be loaded again by hand
 - websrv and the PS5LM API have no authentication. Keep the console on a trusted network.
 

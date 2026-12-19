@@ -73,6 +73,7 @@ STEP_LABELS = {
     "console awake": "Console awake",
     "waiting for websrv": "Waiting for the console to finish booting",
     "launching the app": "Starting PS5LM",
+    "resuming the app": "Resuming PS5LM",
     "app launched": "PS5LM started",
     "waiting for the ready URL": "Loading the model",
     "waiting for the fleet worker": "Starting the fleet worker",
