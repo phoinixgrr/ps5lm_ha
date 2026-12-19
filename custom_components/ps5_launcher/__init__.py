@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import threading
 import time
 from collections.abc import Awaitable, Callable
@@ -53,7 +54,26 @@ from .metrics import model_metrics_to_show
 from .ps5client import PS5Client, PS5Error, PS5Interrupted, should_scrape_console
 from .ps5sd import PS5SDClient
 
-CONSOLE_KEYS = ("cpu_temp", "soc_temp_max", "fan_pct", "uptime_s", "app_memory", "internal_free", "usb_free")
+CONSOLE_KEYS = (
+    "cpu_temp", "soc_temp_max", "fan_pct", "uptime_s", "app_memory",
+    "internal_free", "usb_free", "soc_power_w", "fan_mode",
+)
+
+
+@dataclass(frozen=True)
+class ActiveApp:
+    """The confirmed app and model state shared by the controls and sensors."""
+
+    name: str
+    title_id: str
+    model: str | None = None
+    model_ready: bool = False
+    loading_model: str | None = None
+    queue_count: int | None = None
+    model_family: str | None = None
+    standby: bool = False
+    switching: bool = False
+    error: str | None = None
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -128,32 +148,85 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         running = ready = None
         worker = False
         ps5sd = None
+        previous = self.data or {}
+        image_jobs = None
         if state == "ready":
-            running, ready = await self._app_state()
-            if not ready:
+            # Prefer the last confirmed title before probing the other. In particular this avoids sending
+            # PS5LM probes and extra exporter reads during steady-state image generation.
+            image_first = previous.get("ps5sd") is not None
+            if image_first:
                 ps5sd = await self.hass.async_add_executor_job(self.ps5sd.library)
+            if ps5sd is None:
+                running, ready = await self._app_state()
+                if not ready and not image_first:
+                    ps5sd = await self.hass.async_add_executor_job(self.ps5sd.library)
             if ps5sd is not None:
                 running, ready = False, None
+                if ps5sd.authorized:
+                    image_jobs = await self.hass.async_add_executor_job(self.ps5sd.job_counts)
             elif running:
                 worker = await self.hass.async_add_executor_job(self.client.fleet_worker) is not None
-        # The console exporter is read rarely and not while the model is answering: each read stalls the model for seconds.
-        busy = bool(((self.data or {}).get("metrics") or {}).get("requests_active"))
-        scrape = state == "ready" and should_scrape_console(time.monotonic(), self._console_at, self.console_interval, busy)
-        metrics = await self.hass.async_add_executor_job(self.client.fetch_metrics, state == "ready", bool(running), scrape)
-        if state != "ready":
+
+        # Respect the operator's console telemetry setting and the existing conservative exporter cadence.
+        busy = bool(image_jobs and image_jobs[1]) if ps5sd is not None else bool(
+            (previous.get("metrics") or {}).get("requests_active")
+        )
+        scrape = (state == "ready" and self.client.console_metrics
+                  and should_scrape_console(time.monotonic(), self._console_at, self.console_interval, busy))
+        fresh = await self.hass.async_add_executor_job(
+            self.client.fetch_metrics, state == "ready", bool(running), scrape,
+        )
+        if state != "ready" or not self.client.console_metrics:
             self._console_last, self._console_at = {}, None
+        elif scrape:
+            self._console_at = time.monotonic()
+            self._console_last = {key: fresh[key] for key in CONSOLE_KEYS if key in fresh}
+            if ps5sd is not None and ps5sd.authorized:
+                image_console = await self.hass.async_add_executor_job(self.ps5sd.console_metrics)
+                self._console_last = {**image_console, **self._console_last}
+        if not running:
+            self._console_last.pop("app_memory", None)
+        if ps5sd is None or not ps5sd.authorized:
+            self._console_last.pop("fan_mode", None)
+
+        # The prior text performance readings can bridge a deliberate PS5LM restart only.
+        # Model identity and the generic queue always come from the current backend.
+        text_metrics = {key: value for key, value in fresh.items() if key not in CONSOLE_KEYS and key != "model"}
+        restarting_text = state == "ready" and ps5sd is None and (
+            self.switching_to is not None or (self.pending == "app_on" and not self.launching_ps5sd)
+        )
+        if ps5sd is not None or state != "ready":
+            self._model_last = {}
+            shown = {}
         else:
-            if scrape:
-                self._console_at = time.monotonic()
-                self._console_last = {k: metrics[k] for k in CONSOLE_KEYS if k in metrics}
-            metrics = {**self._console_last, **metrics}
-        # A deliberate restart leaves the model server silent for about two minutes: hold its last readings for that
-        # time so a dashboard does not empty out and refill.
-        fresh = {k: v for k, v in metrics.items() if k not in CONSOLE_KEYS}
-        shown, self._model_last = model_metrics_to_show(fresh, self._model_last, bool(self.pending), self.switching_to)
-        metrics = {**metrics, **shown}
+            shown, self._model_last = model_metrics_to_show(text_metrics, self._model_last, restarting_text)
+        metrics = {**self._console_last, **shown}
+
+        active = None
+        if ps5sd is not None:
+            loaded = None if ps5sd.switching or ps5sd.standby else ps5sd.loaded_label
+            active = ActiveApp(
+                "PS5SD", PS5SD_TITLE_ID, loaded, bool(loaded and ps5sd.authorized),
+                loading_model=ps5sd.label_for(ps5sd.active) if ps5sd.switching else None,
+                queue_count=image_jobs[0] if image_jobs is not None else None,
+                model_family=ps5sd.family if loaded else None,
+                standby=ps5sd.standby, switching=ps5sd.switching, error=ps5sd.error,
+            )
+        elif running:
+            model_ready = bool(ready and not worker)
+            queued = text_metrics.get("requests_queued")
+            active = ActiveApp(
+                "PS5LM", self.client.title_id, fresh.get("model") if model_ready else None, model_ready,
+                loading_model=self.switching_to if not model_ready else None,
+                queue_count=int(queued) if model_ready and isinstance(queued, (int, float)) and math.isfinite(queued) and queued >= 0 else None,
+            )
+        if active is not None:
+            if active.model is not None:
+                metrics["model"] = active.model
+            if active.queue_count is not None:
+                metrics["job_queue_count"] = active.queue_count
         return {"console": state or "off", "app_running": running, "app_ready": ready, "worker": worker,
-                "metrics": metrics, "ps5sd": ps5sd}
+                "metrics": metrics, "ps5sd": ps5sd, "active_app": active}
 
     # -- what the entities show -------------------------------------------------------------------------------------
     @property
@@ -162,21 +235,24 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
             return self.step or "Working"
         data = self.data or {}
         # A model that became ready after its start timed out is not a failure any more.
-        image = data.get("ps5sd")
-        model_ready = data.get("app_ready") or bool(image and image.loaded and not image.switching and not image.error)
-        if self.failure and not model_ready and time.monotonic() - self.failure[1] < FAILURE_SHOWN_FOR:
+        active: ActiveApp | None = data.get("active_app")
+        app_ready = active.model_ready if active is not None else data.get("app_ready")
+        if self.failure and not app_ready and time.monotonic() - self.failure[1] < FAILURE_SHOWN_FOR:
             return f"Failed: {self.failure[0]}"[:255]
         console = data.get("console")
         if console == "standby":
             return "Rest mode"
         if console != "ready":
             return "Off or unreachable"
-        if image is not None:
-            if image.error:
-                return f"PS5SD: {image.error}"[:255]
-            if image.switching:
-                return "PS5SD loading the model"
-            return "PS5SD model ready" if image.loaded else "PS5SD running"
+        if active is not None and active.name == "PS5SD":
+            if active.error:
+                return f"PS5SD: {active.error}"[:255]
+            if active.switching:
+                target = active.loading_model or "the model"
+                return f"PS5SD loading {target}"[:255]
+            if active.standby:
+                return "PS5SD in standby"
+            return "PS5SD model ready" if active.model_ready else "PS5SD running"
         if data.get("app_running"):
             if data.get("worker"):
                 return "Fleet worker ready" if data.get("app_ready") else "Starting the fleet worker"

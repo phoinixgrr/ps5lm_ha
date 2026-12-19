@@ -86,6 +86,13 @@ When PS5SD is running, the **Model** dropdown shows its installed checkpoints an
 A model switch is confirmed when PS5SD reports the requested model as loaded. If PS5SD requires an API key,
 enter it in the integration options. PS5SD's web UI and API use port 7860.
 
+**Model**, **Status**, and **Active model ready** follow the running title. **Job queue count**
+shows only waiting work: deferred prompt requests in PS5LM (when LLM metrics are enabled), or
+queued asynchronous jobs in PS5SD. The sensor is unavailable when the active app does not expose a
+queue. The existing **Model ready**, **Queued requests**, and token metrics remain PS5LM-specific.
+With console metrics enabled, PS5SD can supplement shared temperature and fan measurements. SoC power
+requires the total-watts metric from ps5-exporter 0.3.0 or later.
+
 ## Entities
 
 | Entity | |

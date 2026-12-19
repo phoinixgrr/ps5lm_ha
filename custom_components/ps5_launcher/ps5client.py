@@ -17,6 +17,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import math
 import os
 import re
 import socket
@@ -430,6 +431,8 @@ class PS5Client:
                     out["soc_temp_max"] = max(temps)
                 if (v := first(m, "ps5_fan_duty_ratio")) is not None:
                     out["fan_pct"] = round(v * 100, 1)
+                if (v := first(m, "ps5_power_watts")) is not None and math.isfinite(v) and v >= 0:
+                    out["soc_power_w"] = v
                 if (v := first(m, "ps5_uptime_seconds")) is not None:
                     out["uptime_s"] = v
                 if app_running and (v := first(m, "ps5_process_resident_bytes", name="eboot.bin")) is not None:
@@ -473,13 +476,15 @@ class PS5Client:
                     total = out["prompt_tokens"] + out["prompt_cached"]
                     if total:
                         out["cache_hit_pct"] = round(100 * out["prompt_cached"] / total, 1)
+        if app_running and base:
             props = self._get_text(f"{base}/props")
             if props:
                 try:
                     data = json.loads(props)
                     out["model"] = os.path.basename(data["model_path"]).removesuffix(".gguf")
-                    out["context_size"] = data["default_generation_settings"]["n_ctx"]
-                except (ValueError, KeyError):
+                    if self.llm_metrics:
+                        out["context_size"] = data["default_generation_settings"]["n_ctx"]
+                except (ValueError, KeyError, TypeError):
                     pass
         return out
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 import urllib.error
 import urllib.request
@@ -23,10 +24,17 @@ class PS5SDLibrary:
     loaded: str | None = None
     switching: bool = False
     error: str | None = None
+    active: str | None = None
+    standby: bool = False
+    family: str | None = None
+    authorized: bool = True
 
     @property
     def loaded_label(self) -> str | None:
-        return next((label for label, model_id in self.models.items() if model_id == self.loaded), self.loaded)
+        return self.label_for(self.loaded)
+
+    def label_for(self, model_id: str | None) -> str | None:
+        return next((label for label, value in self.models.items() if value == model_id), model_id)
 
 
 class PS5SDClient:
@@ -54,7 +62,7 @@ class PS5SDClient:
             data = self._request(MODELS_PATH)
         except urllib.error.HTTPError as err:
             if err.code in (401, 403):
-                return PS5SDLibrary(error="Check the PS5SD API key in the integration options")
+                return PS5SDLibrary(error="Check the PS5SD API key in the integration options", authorized=False)
             return None
         except (OSError, ValueError):
             return None
@@ -78,7 +86,51 @@ class PS5SDClient:
         }
         error = data.get("load_error")
         message = error.get("message") if isinstance(error, dict) else None
-        return PS5SDLibrary(models, loaded, bool(data.get("switching")), message)
+        family = next(
+            (model.get("family") for model in data["models"] if loaded and isinstance(model, dict)
+             and model.get("id") == loaded),
+            None,
+        )
+        return PS5SDLibrary(
+            models, loaded, bool(data.get("switching")), message,
+            active=data.get("active") or None, standby=bool(data.get("standby")), family=family or None,
+        )
+
+    def job_counts(self) -> tuple[int, int] | None:
+        """Return queued and generating async job counts without retaining job metadata."""
+        data = self._telemetry("/ps5sd/v1/jobs")
+        jobs = data.get("jobs") if data else None
+        if not isinstance(jobs, list) or not all(isinstance(job, dict) for job in jobs):
+            return None
+        return (
+            sum(job.get("status") == "queued" for job in jobs),
+            sum(job.get("status") == "generating" for job in jobs),
+        )
+
+    def console_metrics(self) -> dict[str, float | str]:
+        """Read current measurements only. PS5SD includes history in the same response."""
+        data = self._telemetry("/ps5sd/v1/app/console") or {}
+        now = data.get("now")
+        metrics: dict[str, float | str] = {}
+        if isinstance(now, dict):
+            for source, key, scale in (
+                ("cpu_c", "cpu_temp", 1), ("soc_c", "soc_temp_max", 1),
+                ("fan", "fan_pct", 100),
+            ):
+                value = now.get(source)
+                if type(value) in (float, int) and math.isfinite(value):
+                    metrics[key] = round(value * scale, 1)
+        fan = data.get("fan_control")
+        if isinstance(fan, dict) and isinstance(fan.get("mode"), str):
+            metrics["fan_mode"] = fan["mode"]
+        return metrics
+
+    def _telemetry(self, path: str) -> dict | None:
+        try:
+            data = self._request(path)
+        except (OSError, ValueError):
+            return None
+        return data if isinstance(data, dict) else None
 
     def switch_model(self, model_id: str) -> None:
         """Change models in PS5SD and wait for confirmation that the requested model loaded."""

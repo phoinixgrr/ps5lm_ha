@@ -33,9 +33,8 @@ class PS5AppSelect(PS5Entity, SelectEntity):
     @property
     def current_option(self) -> str | None:
         data = self.coordinator.data or {}
-        if data.get("ps5sd") is not None:
-            return "PS5SD"
-        return "PS5LM" if self.coordinator.app_is_on() else "Off"
+        active = data.get("active_app")
+        return active.name if active is not None else "Off"
 
     async def async_select_option(self, option: str) -> None:
         if option == "Off":
@@ -103,9 +102,8 @@ class PS5ModelSelect(PS5Entity, SelectEntity):
     @property
     def current_option(self) -> str | None:
         """The model the active app reports as loaded."""
-        if (image := self._image_library) is not None:
-            return image.loaded_label
-        return ((self.coordinator.data or {}).get("metrics") or {}).get("model")
+        active = (self.coordinator.data or {}).get("active_app")
+        return active.model if active is not None else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

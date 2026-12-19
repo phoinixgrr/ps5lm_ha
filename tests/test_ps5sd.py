@@ -5,12 +5,14 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from custom_components.ps5_launcher import PS5Coordinator
+from custom_components.ps5_launcher import ActiveApp, PS5Coordinator
+from custom_components.ps5_launcher.binary_sensor import PS5ActiveModelReady, PS5AppReady
 from custom_components.ps5_launcher.const import PS5SD_TITLE_ID
 from custom_components.ps5_launcher.ps5client import PS5Error
 from custom_components.ps5_launcher.ps5sd import MODELS_PATH, PS5SDClient, PS5SDLibrary
@@ -94,13 +96,14 @@ async def test_dropdown_follows_external_app_changes_and_routes_model_switch():
     coordinator = model.coordinator
     app = PS5AppSelect(coordinator)
     coordinator.app_is_on.return_value = True
-    coordinator.data = {"metrics": {"model": "Ornith"}}
+    coordinator.data = {"active_app": ActiveApp("PS5LM", "PPSA99575", "Ornith")}
     await refresh(model)
     assert app.current_option == "PS5LM"
     assert model.options == ["Ornith"]
     assert model.current_option == "Ornith"
 
     coordinator.data["ps5sd"] = PS5SDLibrary({"FLUX": "flux", "MOSS": "moss"}, "flux")
+    coordinator.data["active_app"] = ActiveApp("PS5SD", PS5SD_TITLE_ID, "FLUX")
     await refresh(model)
     assert app.current_option == "PS5SD"
     assert model.options == ["FLUX", "MOSS"]
@@ -115,7 +118,7 @@ async def test_dropdown_follows_external_app_changes_and_routes_model_switch():
     coordinator.ps5sd.switch_model.assert_called_once_with("moss")
     coordinator.client.upload_file.assert_not_called()
 
-    coordinator.data = {"metrics": {"model": "Qwen"}}
+    coordinator.data = {"active_app": ActiveApp("PS5LM", "PPSA99575", "Qwen")}
     await refresh(model)
     assert app.current_option == "PS5LM"
     assert model.options == ["Qwen"]
@@ -132,7 +135,7 @@ async def test_coordinator_prefers_ps5sd_to_a_stale_ps5lm_sandbox():
     client.fetch_metrics.return_value = {}
     coordinator = SimpleNamespace(
         hass=SimpleNamespace(async_add_executor_job=execute), client=client,
-        _app_state=AsyncMock(return_value=(True, False)), ps5sd=SimpleNamespace(library=lambda: image),
+        _app_state=AsyncMock(return_value=(True, False)), ps5sd=SimpleNamespace(library=lambda: image, job_counts=lambda: (0, 0), console_metrics=lambda: {}),
         data=None, _console_at=None, console_interval=120, _model_last={}, pending=None, switching_to=None,
     )
     result = await PS5Coordinator._async_update_data(coordinator)
@@ -196,3 +199,120 @@ def test_stop_active_app_can_close_ps5sd_while_its_api_is_loading(client, monkey
     client.stop_active_app(ps5sd_url)
     mounted.assert_called_once_with(PS5SD_TITLE_ID, title_only=True)
     assert close.call_args.args[0] == "PS5SD"
+
+
+def test_job_counts_include_only_queued_and_generating_jobs(monkeypatch):
+    ps5sd = PS5SDClient("192.0.2.10")
+    request = MagicMock(return_value={"jobs": [
+        {"status": "queued", "prompt": "not picked up by telemetry"},
+        {"status": "generating"}, {"status": "queued"}, {"status": "completed"},
+    ]})
+    monkeypatch.setattr(ps5sd, "_request", request)
+    assert ps5sd.job_counts() == (2, 1)
+    request.assert_called_once_with("/ps5sd/v1/jobs")
+    request.return_value = {"jobs": []}
+    assert ps5sd.job_counts() == (0, 0)
+    request.return_value = {}
+    assert ps5sd.job_counts() is None
+    request.side_effect = urllib.error.HTTPError("", 401, "", {}, None)
+    assert ps5sd.job_counts() is None
+
+
+def test_console_metrics_convert_fan_duty_and_preserve_missing_values(monkeypatch):
+    ps5sd = PS5SDClient("192.0.2.10")
+    request = MagicMock(return_value={
+        "now": {"cpu_c": None, "soc_c": 51.2, "fan": 0.235, "watts": 62.7, "job": 1},
+        "fan_control": {"mode": "balanced"},
+    })
+    monkeypatch.setattr(ps5sd, "_request", request)
+    assert ps5sd.console_metrics() == {
+        "soc_temp_max": 51.2, "fan_pct": 23.5, "fan_mode": "balanced",
+    }
+    request.assert_called_once_with("/ps5sd/v1/app/console")
+
+
+async def test_shared_sensors_follow_text_image_off_and_back_without_stale_readings():
+    async def execute(func, *args):
+        return func(*args)
+
+    client = MagicMock()
+    client.state.return_value = "ready"
+    client.title_id = "PPSA99575"
+    client.fleet_worker.return_value = None
+    client.console_metrics = True
+    client.fetch_metrics.return_value = {
+        "model": "Ornith", "requests_queued": 3.0, "tokens_generated": 50.0,
+        "app_memory": 1000, "cpu_temp": 48.0, "uptime_s": 100,
+    }
+    image = PS5SDLibrary({"FLUX": "flux", "MOSS": "moss"}, "flux", active="flux", family="FLUX.3 Klein")
+    image_client = MagicMock()
+    image_client.library.return_value = image
+    image_client.job_counts.return_value = (2, 1)
+    image_client.console_metrics.return_value = {"cpu_temp": 42.0, "soc_temp_max": 50.0, "fan_mode": "quiet"}
+    coordinator = SimpleNamespace(
+        hass=SimpleNamespace(async_add_executor_job=execute), client=client, ps5sd=image_client,
+        _app_state=AsyncMock(return_value=(True, True)), data=None, _console_last={}, _console_at=None,
+        console_interval=120, _model_last={}, pending=None, switching_to=None, failure=None, launching_ps5sd=False,
+    )
+
+    async def poll():
+        coordinator.data = await PS5Coordinator._async_update_data(coordinator)
+        return coordinator.data
+
+    data = await poll()
+    assert data["active_app"].name == "PS5LM"
+    assert data["metrics"]["model"] == "Ornith"
+    assert data["metrics"]["job_queue_count"] == 3
+    assert PS5AppReady.is_on.fget(SimpleNamespace(coordinator=coordinator))
+
+    coordinator._app_state.return_value = True, False  # stale PS5LM sandbox during app switch
+    coordinator._console_at = None
+    coordinator.pending = "app_on"
+    coordinator.launching_ps5sd = True
+    client.fetch_metrics.return_value = {"cpu_temp": 49.0, "uptime_s": 110, "soc_power_w": 55.0}
+    data = await poll()
+    assert data["active_app"].name == "PS5SD"
+    assert data["active_app"].model_family == "FLUX.3 Klein"
+    assert data["metrics"]["model"] == "FLUX"
+    assert data["metrics"]["job_queue_count"] == 2  # excludes the generating job
+    assert data["metrics"]["cpu_temp"] == 49.0
+    assert data["metrics"]["soc_power_w"] == 55.0
+    assert "tokens_generated" not in data["metrics"]
+    assert "requests_queued" not in data["metrics"]
+    assert "app_memory" not in data["metrics"]
+    assert coordinator._model_last == {}
+    assert PS5ActiveModelReady.is_on.fget(SimpleNamespace(coordinator=coordinator))
+    assert not PS5AppReady.is_on.fget(SimpleNamespace(coordinator=coordinator))
+
+    coordinator.pending = None
+    image_client.library.return_value = replace(image, loaded=None, active="moss", switching=True)
+    coordinator._app_state.reset_mock()
+    data = await poll()
+    coordinator._app_state.assert_not_awaited()
+    assert "model" not in data["metrics"]
+    assert not data["active_app"].model_ready
+    assert data["active_app"].loading_model == "MOSS"
+    assert PS5Coordinator.status.fget(coordinator) == "PS5SD loading MOSS"
+
+    image_client.library.return_value = replace(image, active="moss", error="Out of memory")
+    image_client.job_counts.return_value = None
+    data = await poll()
+    assert data["active_app"].model == "FLUX"
+    assert data["active_app"].model_ready  # PS5SD returned to the previous model
+    assert "job_queue_count" not in data["metrics"]
+    assert PS5Coordinator.status.fget(coordinator) == "PS5SD: Out of memory"
+
+    image_client.library.return_value = None
+    coordinator._app_state.return_value = False, None
+    data = await poll()
+    assert data["active_app"] is None
+    assert "model" not in data["metrics"] and "job_queue_count" not in data["metrics"]
+    assert data["metrics"]["soc_power_w"] == 55.0 and "fan_mode" not in data["metrics"]
+    assert data["metrics"]["cpu_temp"] == 49.0
+
+    coordinator._app_state.return_value = True, True
+    client.fetch_metrics.return_value = {"model": "Qwen", "requests_queued": 0.0}
+    data = await poll()
+    assert data["active_app"].name == "PS5LM"
+    assert data["metrics"]["model"] == "Qwen"
+    assert data["metrics"]["job_queue_count"] == 0

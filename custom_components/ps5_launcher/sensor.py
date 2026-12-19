@@ -1,4 +1,4 @@
-"""Status sensor plus the PS5LM (llama.cpp) and console (ps5-exporter) metrics as sensors."""
+"""Status, active model and queue, and hardware and PS5LM diagnostics."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, UnitOfInformation, UnitOfTemperature, UnitOfTime
+from homeassistant.const import PERCENTAGE, UnitOfInformation, UnitOfPower, UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -27,8 +27,11 @@ class PS5MetricDescription(SensorEntityDescription):
 TOKENS_PER_SECOND = "tok/s"
 
 METRICS: tuple[PS5MetricDescription, ...] = (
-    # --- PS5LM (llama.cpp /metrics and /props) ---
+    # --- active AI app ---
     PS5MetricDescription(key="model", name="Model", icon="mdi:brain"),
+    PS5MetricDescription(key="job_queue_count", name="Job queue count", icon="mdi:timer-sand",
+                         state_class=SensorStateClass.MEASUREMENT),
+    # --- PS5LM (llama.cpp /metrics and /props) ---
     PS5MetricDescription(key="context_size", name="Context size", icon="mdi:text-box-outline", native_unit_of_measurement="tokens",
                          entity_category=EntityCategory.DIAGNOSTIC),
     PS5MetricDescription(key="gen_speed", name="Generation speed (last)", icon="mdi:speedometer", native_unit_of_measurement=TOKENS_PER_SECOND,
@@ -49,6 +52,8 @@ METRICS: tuple[PS5MetricDescription, ...] = (
                          native_unit_of_measurement=UnitOfTemperature.CELSIUS, state_class=SensorStateClass.MEASUREMENT),
     PS5MetricDescription(key="soc_temp_max", name="SoC temperature (hottest)", device_class=SensorDeviceClass.TEMPERATURE,
                          native_unit_of_measurement=UnitOfTemperature.CELSIUS, state_class=SensorStateClass.MEASUREMENT),
+    PS5MetricDescription(key="soc_power_w", name="SoC power", device_class=SensorDeviceClass.POWER,
+                         native_unit_of_measurement=UnitOfPower.WATT, state_class=SensorStateClass.MEASUREMENT),
     PS5MetricDescription(key="fan_pct", name="Fan speed", icon="mdi:fan", native_unit_of_measurement=PERCENTAGE,
                          state_class=SensorStateClass.MEASUREMENT, suggested_display_precision=0),
     PS5MetricDescription(key="app_memory", name="PS5LM memory", device_class=SensorDeviceClass.DATA_SIZE,
@@ -86,8 +91,18 @@ class PS5StatusSensor(PS5Entity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict:
         data = self.coordinator.data or {}
-        return {"console": data.get("console"), "app_running": data.get("app_running"), "title_id": self.coordinator.client.title_id,
-                "last_result": self.coordinator.last_result}
+        active = data.get("active_app")
+        return {
+            "console": data.get("console"),
+            "app_running": data.get("app_running"),
+            "title_id": self.coordinator.client.title_id,
+            "last_result": self.coordinator.last_result,
+            "active_app": active.name if active else "Off",
+            "active_title_id": active.title_id if active else None,
+            "loading_model": active.loading_model if active else None,
+            "model_family": active.model_family if active else None,
+            "fan_mode": (data.get("metrics") or {}).get("fan_mode"),
+        }
 
 
 class PS5MetricSensor(PS5Entity, SensorEntity):
