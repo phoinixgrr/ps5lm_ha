@@ -716,6 +716,19 @@ def test_start_does_not_launch_without_a_sign_in(client, monkeypatch):
     assert console.launches == []
 
 
+def test_a_failed_sign_in_says_why(client, monkeypatch):
+    """chiaki-ng or the PS Remote Play app holds the session: the error names that and what to do, as rest mode does."""
+    console = _Resting(client, monkeypatch, resumes=True)
+    monkeypatch.setattr(ps5client, "RESUME_SIGN_IN", 0.3)
+    refused = f"session request refused: {ps5client.SessionRefused(0x80108B10)}"
+    monkeypatch.setattr(ps5client, "remote_play_login", lambda *a: refused)
+    with pytest.raises(PS5Error) as err:
+        client.start(progress=console.steps.append)
+    assert "in use" in str(err.value) and "chiaki-ng" in str(err.value)
+    assert len(f"Failed: {err.value}") <= 255  # the Status sensor shows it whole
+    assert console.launches == []
+
+
 def test_a_stop_while_resuming_launches_nothing(client, monkeypatch):
     console = _Resting(client, monkeypatch, resumes=False)
     monkeypatch.setattr(ps5client, "RESUME_SETTLE", 30)

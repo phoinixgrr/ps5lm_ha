@@ -48,6 +48,7 @@ READY_CHECK_EVERY = 15  # seconds between checks that the console and PS5LM are 
 LAUNCH_SETTLE = 25  # seconds to wait for a launch to show before launching again (each launch closes the running app)
 RESUME_SIGN_IN = 90  # seconds to wait for the sign-in that resumes a PS5LM suspended by rest mode
 RESUME_SETTLE = 40  # seconds a resumed PS5LM gets to answer its ready URL before it is launched again
+IN_USE_HINT = " (close chiaki-ng or the PS Remote Play app and try again)"
 HMAC_KEY_PS5 = bytes([0x46, 0x46, 0x87, 0xB3, 0x49, 0xCA, 0x8C, 0xE8, 0x59, 0xC5, 0x27, 0x0F, 0x5D, 0x7A, 0x69, 0xD6])
 OSTYPE = b"Win10.0.0\0"
 DID_PREFIX = bytes([0x00, 0x18, 0x00, 0x00, 0x00, 0x07, 0x00, 0x40, 0x00, 0x80])
@@ -537,7 +538,7 @@ class PS5Client:
             return
         result = goto_bed(self.host, self.regist_key, self.morning)
         if " 200" not in result:
-            hint = " (close chiaki-ng or the PS Remote Play app and try again)" if "in use" in result else ""
+            hint = IN_USE_HINT if "in use" in result else ""
             raise PS5Error(f"could not send the console to rest mode: {result}{hint}")
         self._wait(lambda: self.state() != "ready", 40, step=2.0)  # it answers for a few more seconds
 
@@ -626,22 +627,25 @@ class PS5Client:
             else:
                 time.sleep(3)
 
-    def _resume(self, title: str, ready: str, signed_in: threading.Event, cancel: threading.Event | None,
-                say: Callable[[str], None]) -> None:
+    def _resume(self, title: str, ready: str, signed_in: threading.Event, sign_in_failures: list[str],
+                cancel: threading.Event | None, say: Callable[[str], None]) -> None:
         """Bring back a PS5LM that rest mode suspended, or launch it once if its sandbox was only left behind.
 
         With PS5LM on the console's internal storage, rest mode suspends the app instead of closing it: the process,
         the loaded model and the sandbox stay, and the app runs again once a user is signed in. A launch would close it
         and load the model again, so the sign-in comes first, then the app gets RESUME_SETTLE seconds to answer its
         ready URL. Without a sign-in nothing is launched: the launch could not work, and it would close an app that the
-        next start can still resume."""
+        next start can still resume. A failed sign-in names the console's last answer (for example "Remote Play is in
+        use"), which `sign_in_failures` collects."""
         say("resuming the app")
         end = time.monotonic() + RESUME_SIGN_IN
         while not signed_in.is_set():
             if cancel is not None and cancel.is_set():
                 raise PS5Interrupted("the start was cancelled while resuming PS5LM")
             if time.monotonic() >= end:
-                raise PS5Error(f"the Remote Play sign-in did not succeed within {RESUME_SIGN_IN} s, so PS5LM was not resumed")
+                last = sign_in_failures[-1] if sign_in_failures else ""
+                reason = f": {last}{IN_USE_HINT if 'in use' in last else ''}" if last else ""
+                raise PS5Error(f"the Remote Play sign-in did not succeed within {RESUME_SIGN_IN} s, so PS5LM was not resumed{reason}")
             signed_in.wait(1.0)
         if not ready or self.fleet_worker(fresh=True) is not None:
             return  # nothing to probe: the wait for the model or the worker decides
@@ -680,6 +684,7 @@ class PS5Client:
 
             stop = threading.Event()
             signed_in = threading.Event()
+            sign_in_failures: list[str] = []
 
             def login_worker() -> None:
                 # Right after a wake the Remote Play control port is not listening yet, and the console refuses
@@ -692,6 +697,7 @@ class PS5Client:
                     if stop.is_set() or " 200" in result:
                         say("signed in via Remote Play" if " 200" in result else "sign-in no longer needed")
                         return
+                    sign_in_failures.append(result)
                     say(f"Remote Play sign-in failed: {result}")
                     stop.wait(20 if "session request refused" in result else 10)
 
@@ -700,7 +706,7 @@ class PS5Client:
             try:
                 if self.app_started(title):
                     # Seen only now that the console is awake: rest mode suspended the app instead of closing it.
-                    self._resume(title, ready, signed_in, cancel, say)
+                    self._resume(title, ready, signed_in, sign_in_failures, cancel, say)
                 else:
                     say("launching the app")
                 t_launch = time.monotonic()
