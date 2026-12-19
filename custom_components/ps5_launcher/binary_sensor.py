@@ -1,4 +1,4 @@
-"""Model ready: the PS5LM health URL answers."""
+"""Readiness sensors for the active AI app and legacy PS5LM automations."""
 
 from __future__ import annotations
 
@@ -12,8 +12,22 @@ from .entity import PS5Entity
 
 async def async_setup_entry(hass: HomeAssistant, entry: PS5ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     coordinator = entry.runtime_data.coordinator
+    entities: list[BinarySensorEntity] = [PS5ActiveModelReady(coordinator)]
     if coordinator.client.ready_url:
-        async_add_entities([PS5AppReady(coordinator)])
+        entities.append(PS5AppReady(coordinator))
+    async_add_entities(entities)
+
+
+class PS5ActiveModelReady(PS5Entity, BinarySensorEntity):
+    """Report readiness of the currently running AI app."""
+
+    def __init__(self, coordinator) -> None:
+        super().__init__(coordinator, "active_model_ready", "Active model ready")
+
+    @property
+    def is_on(self) -> bool:
+        active = (self.coordinator.data or {}).get("active_app")
+        return bool(active and active.model_ready)
 
 
 class PS5AppReady(PS5Entity, BinarySensorEntity):

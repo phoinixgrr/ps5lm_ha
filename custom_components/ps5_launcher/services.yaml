@@ -20,19 +20,19 @@ standby:
   fields:
     config_entry_id: *entry
 start_app:
-  name: Start PS5LM
-  description: Wake the console if needed, sign in, start PS5LM and optionally wait until the model is loaded.
+  name: Start a PS5 app
+  description: Wake the console if needed, sign in, start the selected title and optionally wait for its readiness URL.
   fields:
     config_entry_id: *entry
     title_id:
-      name: PS5LM title ID
-      description: Title ID of PS5LM (PPSA99575 for the official build, PPSA99581 for PS5LM Plus). Defaults to the configured one.
+      name: PS5 title ID
+      description: PPSA99575 for PS5LM, PPSA99581 for PS5LM Plus, or PPSA99576 for PS5SD. Defaults to the configured PS5LM title.
       example: PPSA99575
       selector:
         text:
     ready_url:
-      name: PS5LM health URL
-      description: Wait until this URL answers 200, for example http://192.168.1.50:8081/health.
+      name: App readiness URL
+      description: Wait until this URL answers HTTP 200. For PS5SD use its /ps5sd/v1/auth route on port 7860.
       example: http://192.168.1.50:8081/health
       selector:
         text:

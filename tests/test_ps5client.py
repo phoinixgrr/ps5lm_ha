@@ -130,7 +130,7 @@ def test_metrics_respect_switches_and_state(client, monkeypatch):
     client.console_metrics = False
     assert "cpu_temp" not in client.fetch_metrics(True, True)
     client.llm_metrics = False
-    assert client.fetch_metrics(True, True) == {}
+    assert client.fetch_metrics(True, True) == {"model": "Qwen3.5-9B-Q6_K"}
 
 
 # -- stopping the app --------------------------------------------------------------------------------------------------
@@ -648,3 +648,11 @@ def test_model_that_never_answers_still_times_out(client, monkeypatch):
     _loading(client, monkeypatch, ["ready"], [True])
     with pytest.raises(ps5client.PS5Error, match="did not answer"):
         client._wait_until_ready("http://ps5/health", "PPSA99575")
+
+
+def test_console_power_uses_the_exporter_total_only(client, monkeypatch):
+    legacy = EXPORTER_METRICS + "\nps5_soc_power_raw_value 58000\n"
+    _serve(client, monkeypatch, {":9100/metrics": legacy})
+    assert "soc_power_w" not in client.fetch_metrics(True, False)
+    _serve(client, monkeypatch, {":9100/metrics": legacy + "ps5_power_watts 94.2\n"})
+    assert client.fetch_metrics(True, False)["soc_power_w"] == 94.2

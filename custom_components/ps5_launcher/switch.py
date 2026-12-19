@@ -56,6 +56,7 @@ class PS5AppSwitch(_PS5Switch):
     """On wakes the console if needed, signs in, starts PS5LM and waits for the model; off stops PS5LM (the console stays on)."""
 
     _attr_icon = "mdi:brain"
+    _attr_entity_registry_visible_default = False
 
     def __init__(self, coordinator: PS5Coordinator) -> None:
         super().__init__(coordinator, "app", "Server")

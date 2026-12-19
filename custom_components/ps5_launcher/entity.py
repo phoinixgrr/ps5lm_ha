@@ -18,4 +18,4 @@ class PS5Entity(CoordinatorEntity[PS5Coordinator]):
         host = coordinator.config_entry.data[CONF_HOST]
         self._attr_unique_id = f"{host}_{key}"
         self._attr_name = name
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, host)}, name=f"PS5LM ({host})", manufacturer="Sony", model="PlayStation 5 running PS5LM")
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, host)}, name=f"PS5 AI Launcher ({host})", manufacturer="Sony", model="PlayStation 5")
