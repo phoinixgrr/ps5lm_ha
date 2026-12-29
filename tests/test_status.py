@@ -95,3 +95,17 @@ async def test_interrupted_start_shows_the_real_state_not_a_failure():
                            client=SimpleNamespace(host="ps5.home"))
     await PS5Coordinator._operation(fake, "app_on", "Starting", work)  # does not raise
     assert fake.failure is None and fake.last_result.startswith("stopped:") and fake.pending is None
+
+
+def test_authentication_failure_takes_precedence_over_model_ready():
+    fake = SimpleNamespace(pending=None, failure=None,
+                           data={"console": "ready", "app_running": True, "app_ready": True},
+                           client=SimpleNamespace(ready_url="http://ps5.home:8081/health", auth_denied=True))
+    assert PS5Coordinator.status.fget(fake) == "PS5LM authentication failed; check API key"
+
+
+async def test_authentication_denial_is_not_mistaken_for_stopped_app():
+    client = _Client(sandbox=True, answers=False, process=False)
+    client.auth_denied = True
+    assert await _app_state(client) == (True, False)
+    assert client.process_reads == 0
