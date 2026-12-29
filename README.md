@@ -60,6 +60,7 @@ Manual: copy `custom_components/ps5_launcher/` to your `custom_components/` and 
 |---|---|
 | PS5LM title ID | `PPSA99575` (`PPSA99581` for PS5LM Plus) |
 | PS5LM API URL | `http://<host>:8081` |
+| PS5LM API key | Empty; enter the key if enabled in PS5LM v0.13 or later |
 | websrv port | `8080` |
 | ps5-exporter port | `9100` |
 | Update interval | `30 s` |
@@ -254,7 +255,7 @@ An unauthenticated RPC port is probed (a plain TCP connect, no data) while a wor
 - Reading the console metrics makes the console stall the model for a few seconds (the exporter walks the whole process table), so they are read only every 2 minutes and never while a request is running. Lowering the interval makes answers stutter.
 - With PS5LM on the console's internal storage (`/data`), rest mode suspends the app instead of closing it: the process and the loaded model stay, frozen until a user signs in. A start after such a wake shows Resuming PS5LM, signs in and lets the app continue, so the model does not load again. If the app does not answer within 40 s after the sign-in, it is launched once as usual.
 - A full power-off ends the jailbreak; etaHEN and websrv then have to be loaded again by hand
-- websrv and the PS5LM API have no authentication. Keep the console on a trusted network.
+- websrv has no authentication. PS5LM v0.13 and later offers an optional API key, disabled by default; enter the same key in the integration options when enabled. Direct HTTP sends the key unencrypted, so keep the console on a trusted LAN or use a certificate-verified HTTPS reverse proxy for the PS5LM API URL. The integration checks `/props` for an authentication error even when model metrics are disabled. Never share keys in logs or issue reports.
 
 ## Credits and license
 
