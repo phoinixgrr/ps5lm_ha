@@ -163,8 +163,8 @@ class PS5Coordinator(DataUpdateCoordinator[dict]):
         if data.get("app_running"):
             if data.get("worker"):
                 return "Fleet worker ready" if data.get("app_ready") else "Starting the fleet worker"
-            if getattr(self.client, "auth_denied", False):
-                return "PS5LM authentication failed; check API key"
+            if reason := getattr(self.client, "denied_reason", None):
+                return reason
             if self.client.ready_url:
                 return "Model ready" if data.get("app_ready") else "Loading the model"
             return "PS5LM running"

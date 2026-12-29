@@ -53,7 +53,8 @@ def _settings_schema(d: dict[str, Any]) -> dict:
     return {
         vol.Required(CONF_TITLE_ID, default=d.get(CONF_TITLE_ID, DEFAULT_TITLE_ID)): str,
         vol.Required(CONF_API_URL, default=d[CONF_API_URL]): _URL,
-        vol.Optional(CONF_API_KEY, default=d.get(CONF_API_KEY, "")): _SECRET,
+        # Suggested, not a default: Home Assistant leaves a cleared field out, and a default would put the old key back.
+        vol.Optional(CONF_API_KEY, description={"suggested_value": d.get(CONF_API_KEY, "")}): _SECRET,
         vol.Required(CONF_WEB_PORT, default=int(d.get(CONF_WEB_PORT, DEFAULT_WEB_PORT))): _PORT,
         vol.Required(CONF_EXPORTER_PORT, default=int(d.get(CONF_EXPORTER_PORT, DEFAULT_EXPORTER_PORT))): _PORT,
         vol.Required(CONF_SCAN_INTERVAL, default=int(d.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL))): NumberSelector(
@@ -74,8 +75,8 @@ def _clean(user_input: dict[str, Any]) -> dict[str, Any]:
         if key in out:
             out[key] = int(out[key])
     out[CONF_API_URL] = out[CONF_API_URL].strip().rstrip("/")
-    if CONF_API_KEY in out:
-        out[CONF_API_KEY] = out[CONF_API_KEY].strip()
+    # Stored even when empty, so that a cleared key also overrides the one from the first setup.
+    out[CONF_API_KEY] = (out.get(CONF_API_KEY) or "").strip()
     out.pop(CONF_READY_URL, None)
     return out
 
@@ -132,7 +133,7 @@ class PS5OptionsFlow(OptionsFlow):
                 errors["base"] = "invalid_credentials"
             else:
                 return self.async_create_entry(data=_clean(user_input))
-            current = {**current, **user_input}
+            current = {**current, CONF_API_KEY: "", **user_input}
         schema = vol.Schema(
             {
                 **_settings_schema(current),

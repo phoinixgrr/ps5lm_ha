@@ -11,7 +11,7 @@ from .conftest import MORNING, REGIST_KEY, PROPS
 @pytest.fixture
 def api():
     seen = []
-    behavior = {"key": "correct", "public_health": True, "redirect": None}
+    behavior = {"key": "correct", "public_health": True, "redirect": None, "refuse_host": False}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -19,7 +19,9 @@ def api():
 
         def do_GET(self):
             seen.append((self.path, self.headers.get("Authorization")))
-            if behavior["redirect"] and self.path == "/props":
+            if behavior["refuse_host"]:
+                self.send_response(403)
+            elif behavior["redirect"] and self.path == "/props":
                 self.send_response(302)
                 self.send_header("Location", behavior["redirect"])
             elif self.path == "/health" and behavior["public_health"]:
@@ -86,6 +88,19 @@ def test_protected_health_denial_stops_resume_and_start_wait(api, monkeypatch):
     with pytest.raises(PS5Error, match="authentication failed"):
         client._resume(client.title_id, client.ready_url, signed_in, [], None, lambda _: None)
     assert len(seen) == 3
+
+
+@pytest.mark.parametrize("key", ["", "some-key"])
+def test_a_refused_host_name_is_not_called_a_key_problem(monkeypatch, api, key):
+    base, _, behavior = api
+    behavior["refuse_host"] = True
+    client = make_client(base, key)
+    monkeypatch.setattr(client, "fleet_worker", lambda *a, **k: None)
+    assert not client.is_ready() and client.auth_denied
+    with pytest.raises(PS5Error, match="403.*local name"):
+        client._wait_until_ready(client.ready_url, client.title_id)
+    behavior["refuse_host"] = False
+    assert client.is_ready() and client.denied_reason is None
 
 
 def test_key_not_forwarded_to_redirect_or_other_services(api, monkeypatch):

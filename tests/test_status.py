@@ -100,8 +100,8 @@ async def test_interrupted_start_shows_the_real_state_not_a_failure():
 def test_authentication_failure_takes_precedence_over_model_ready():
     fake = SimpleNamespace(pending=None, failure=None,
                            data={"console": "ready", "app_running": True, "app_ready": True},
-                           client=SimpleNamespace(ready_url="http://ps5.home:8081/health", auth_denied=True))
-    assert PS5Coordinator.status.fget(fake) == "PS5LM authentication failed; check API key"
+                           client=SimpleNamespace(ready_url="http://ps5.home:8081/health", denied_reason="PS5LM authentication failed; check the API key"))
+    assert PS5Coordinator.status.fget(fake) == "PS5LM authentication failed; check the API key"
 
 
 async def test_authentication_denial_is_not_mistaken_for_stopped_app():

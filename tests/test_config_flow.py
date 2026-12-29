@@ -46,6 +46,10 @@ def defaults(result) -> dict:
     return {str(key): key.default() for key in result["data_schema"].schema if callable(getattr(key, "default", None))}
 
 
+def suggested(result, name) -> str:
+    return next(key.description["suggested_value"] for key in result["data_schema"].schema if key == name)
+
+
 async def test_user_step_shows_form(flow):
     result = await flow.async_step_user()
     assert result["type"] == FlowResultType.FORM and result["step_id"] == "user"
@@ -67,7 +71,7 @@ async def test_full_setup_prefills_defaults_and_creates_entry(flow):
     assert result["step_id"] == "settings"
     prefilled = defaults(result)
     assert prefilled[CONF_API_URL] == "http://192.0.2.10:8081"
-    assert prefilled[CONF_API_KEY] == ""
+    assert suggested(result, CONF_API_KEY) == ""
     assert prefilled[CONF_TITLE_ID] == "PPSA99575" and prefilled[CONF_WEB_PORT] == 8080 and prefilled[CONF_EXPORTER_PORT] == 9100
     assert prefilled[CONF_SCAN_INTERVAL] == 30 and prefilled[CONF_LLM_METRICS] and prefilled[CONF_CONSOLE_METRICS]
     assert prefilled[CONF_CONSOLE_INTERVAL] == 120
@@ -90,7 +94,7 @@ async def test_options_prefill_from_an_older_entry():
         result = await options_flow.async_step_init()
         prefilled = defaults(result)
         assert prefilled[CONF_API_URL] == "http://192.0.2.10:8081"
-        assert prefilled[CONF_API_KEY] == ""
+        assert suggested(result, CONF_API_KEY) == ""
         assert prefilled[CONF_REGIST_KEY] == REGIST_KEY and prefilled[CONF_MORNING] == MORNING
 
         bad = await options_flow.async_step_init({**SETTINGS, CONF_REGIST_KEY: "x", CONF_MORNING: MORNING})
@@ -100,6 +104,21 @@ async def test_options_prefill_from_an_older_entry():
                                                  CONF_API_KEY: " secret "})
         assert ok["type"] == FlowResultType.CREATE_ENTRY and ok["data"][CONF_SCAN_INTERVAL] == 30
         assert ok["data"][CONF_API_KEY] == "secret"
+
+
+async def test_a_saved_api_key_can_be_cleared():
+    """Home Assistant leaves a cleared optional field out of the input; the old key must not come back."""
+    entry = SimpleNamespace(data={CONF_HOST: "192.0.2.10", CONF_REGIST_KEY: REGIST_KEY, CONF_MORNING: MORNING, CONF_API_KEY: "old"}, options={})
+    options_flow = PS5OptionsFlow()
+    cleared = {**SETTINGS, CONF_REGIST_KEY: REGIST_KEY, CONF_MORNING: MORNING}
+    with patch.object(PS5OptionsFlow, "config_entry", new_callable=PropertyMock, return_value=entry):
+        form = await options_flow.async_step_init()
+        assert suggested(form, CONF_API_KEY) == "old"
+        saved = await options_flow.async_step_init(form["data_schema"](cleared))
+        assert {**entry.data, **saved["data"]}[CONF_API_KEY] == ""
+
+        bad = await options_flow.async_step_init({**cleared, CONF_REGIST_KEY: "x"})
+        assert suggested(bad, CONF_API_KEY) == ""  # still cleared when the form comes back with an error
 
 
 @pytest.mark.parametrize(
